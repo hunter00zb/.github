@@ -1,0 +1,7 @@
+{
+  "name": "Docs Spec Check",
+  "description": "校验 README 的「版本迭代说明 / Changelog」章节位置，并扫描敏感信息（脱敏检查）。",
+  "iconName": "check",
+  "categories": ["Continuous integration"],
+  "filePatterns": ["README.md$"]
+}
