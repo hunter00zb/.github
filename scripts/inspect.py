@@ -7,9 +7,15 @@
     python3 scripts/inspect.py repo1 repo2     # 只巡检指定仓库
 
 依赖：gh CLI 已登录（gh auth login）
-检查项：① README 版本章节位置 ② 敏感信息 ③ 不该上传的文件 ④ 历史是否被改写
+检查项（对应规范 01–03）：
+  A 版本章节    README 含「## 版本迭代说明 / Changelog」且紧邻 License 之前
+  B 必备文件    LICENSE / .gitignore 存在
+  C 元数据      描述非空、Topics ≥ 3、默认分支为 main
+  D 脱敏        个人信息 / 地理位置 / 硬件与网络标识 / 凭据
+  E 文件必要性  过程稿、日志、备份、大件二进制
+  F 历史      是否被整体重建（规范章节被覆盖的根因）
 """
-import base64, json, re, subprocess, sys, urllib.parse, urllib.request
+import base64, json, re, subprocess, sys, urllib.request
 
 H = "## 版本迭代说明 / Changelog"
 API = "https://api.github.com"
@@ -34,49 +40,67 @@ PAT = [
 
 def api(path):
     req = urllib.request.Request(API + path, headers={
-        "Authorization": f"Bearer {TOKEN}", "Accept": "application/vnd.github+json", "User-Agent": "spec-inspect"})
+        "Authorization": f"Bearer {TOKEN}", "Accept": "application/vnd.github+json",
+        "User-Agent": "spec-inspect"})
     with urllib.request.urlopen(req, timeout=40) as r:
         return json.loads(r.read().decode())
-
-
-def check_readme(owner, repo):
-    try:
-        d = api(f"/repos/{owner}/{repo}/contents/README.md")
-        t = base64.b64decode(d["content"]).decode("utf-8", "ignore")
-    except Exception:
-        return False, "无 README.md"
-    heads = [m.group(0).strip() for m in re.finditer(r"^##\s+.*$", t, re.M)]
-    if H not in heads:
-        return False, "缺少章节"
-    i = heads.index(H)
-    lic = next((k for k, h in enumerate(heads) if ("License" in h or "许可证" in h)), None)
-    if lic is None:
-        return False, "缺少 License 章节"
-    if i != lic - 1:
-        return False, f"位置错（其后为「{heads[i+1]}」）"
-    return True, "第 %d 行" % (t[:t.index(H)].count("\n") + 1)
 
 
 def check_repo(owner, repo):
     info = api(f"/repos/{owner}/{repo}")
     tree = api(f"/repos/{owner}/{repo}/git/trees/{info['default_branch']}?recursive=1")
     blobs = [n for n in tree.get("tree", []) if n["type"] == "blob"]
+    paths = [n["path"] for n in blobs]
+    issues = []
 
-    ok_v, v_msg = check_readme(owner, repo)
+    # A 版本章节
+    a_ok, a_msg = False, "无 README.md"
+    try:
+        rd = base64.b64decode(api(f"/repos/{owner}/{repo}/contents/README.md")["content"]).decode("utf-8", "ignore")
+        heads = [m.group(0).strip() for m in re.finditer(r"^##\s+.*$", rd, re.M)]
+        if H not in heads:
+            a_msg = "缺少章节"
+        else:
+            i = heads.index(H)
+            lic = next((k for k, h in enumerate(heads) if ("License" in h or "许可证" in h)), None)
+            if lic is None:
+                a_msg = "缺少 License 章节"
+            elif i != lic - 1:
+                a_msg = f"位置错（其后为「{heads[i+1]}」）"
+            else:
+                a_ok, a_msg = True, f"第 {rd[:rd.index(H)].count(chr(10))+1} 行"
+    except Exception:
+        pass
+    if not a_ok:
+        issues.append(f"版本章节：{a_msg}")
 
-    risk = [n["path"] for n in blobs
-            if any(n["path"].lower().endswith(e) for e in RISK_EXT)
-            or RISK_NAME.search(n["path"]) or n["path"].startswith("node_modules/")]
-    big = [n for n in blobs if n.get("size", 0) > 1_000_000]
-    file_msg = "✅" if not risk and not big else f"⚠️ {len(risk)}类+{len(big)}大文件"
+    # B 必备文件
+    has_lic = any(p.upper().split("/")[-1].startswith("LICENSE") for p in paths)
+    has_gi = any(p.lower() == ".gitignore" for p in paths)
+    b_ok = has_lic and has_gi
+    if not has_lic:
+        issues.append("必备文件：缺 LICENSE")
+    if not has_gi:
+        issues.append("必备文件：缺 .gitignore")
 
+    # C 元数据
+    desc = (info.get("description") or "").strip()
+    topics = api(f"/repos/{owner}/{repo}/topics").get("names", [])
+    c_ok = bool(desc) and len(topics) >= 3 and info["default_branch"] == "main"
+    if not desc:
+        issues.append("元数据：描述为空")
+    if len(topics) < 3:
+        issues.append(f"元数据：Topics 仅 {len(topics)} 个（建议 ≥3）")
+    if info["default_branch"] != "main":
+        issues.append(f"元数据：默认分支为 {info['default_branch']}")
+
+    # D 脱敏
     finds = []
     for n in blobs[:100]:
         if not any(n["path"].lower().endswith(e) for e in TEXT_EXT) or n.get("size", 0) > 400_000:
             continue
         try:
-            b = api(f"/repos/{owner}/{repo}/git/blobs/{n['sha']}")
-            s = base64.b64decode(b["content"]).decode("utf-8", "ignore")
+            s = base64.b64decode(api(f"/repos/{owner}/{repo}/git/blobs/{n['sha']}")["content"]).decode("utf-8", "ignore")
         except Exception:
             continue
         for label, pat in PAT:
@@ -85,24 +109,32 @@ def check_repo(owner, repo):
                 if label == "IP" and v in ALLOW_IP:
                     continue
                 finds.append(f"{label} {n['path']}:{s[:m.start()].count(chr(10))+1}")
-    leak_msg = "✅" if not finds else f"⚠️ {len(finds)} 处"
+    if finds:
+        issues.append(f"脱敏：{len(finds)} 处")
 
+    # E 文件必要性
+    risk = [p for p in paths if any(p.lower().endswith(e) for e in RISK_EXT)
+            or RISK_NAME.search(p) or p.startswith("node_modules/")]
+    big = [n for n in blobs if n.get("size", 0) > 1_000_000]
+    e_ok = not risk and not big
+    if risk:
+        issues.append(f"文件必要性：{len(risk)} 个可疑文件")
+    if big:
+        issues.append(f"文件必要性：{len(big)} 个大文件(>1MB)")
+
+    # F 历史
     commits = api(f"/repos/{owner}/{repo}/commits?per_page=2")
-    hist = "正常"
-    if len(commits) == 1 and info.get("pushed_at", "") > commits[0]["commit"]["author"]["date"][:10]:
-        hist = "⚠️ 疑似重建"
+    f_ok = len(commits) > 1
+    if not f_ok:
+        issues.append("历史：仅 1 个提交，疑似仓库被整体重建")
 
-    return dict(repo=repo, ver=ok_v, ver_msg=v_msg, file=file_msg, leak=leak_msg,
-                hist=hist, risk=risk, finds=finds, big=big)
+    return dict(repo=repo, a=(a_ok, a_msg), b=b_ok, c=c_ok, d=not finds, e=e_ok, f=f_ok,
+                issues=issues, finds=finds, risk=risk, big=big, topics=len(topics))
 
 
 def main():
-    if len(sys.argv) > 1:
-        repos = sys.argv[1:]
-    else:
-        repos = [r["name"] for r in api(f"/users/{ME}/repos?per_page=100&sort=updated")]
-
-    rows, details = [], []
+    repos = sys.argv[1:] or [r["name"] for r in api(f"/users/{ME}/repos?per_page=100&sort=updated")]
+    rows = []
     for r in repos:
         try:
             d = check_repo(ME, r)
@@ -110,32 +142,30 @@ def main():
             print(f"  ! {r}: {type(e).__name__} {e}")
             continue
         rows.append(d)
-        details.append(d)
-        print(f"  {'✅' if d['ver'] else '❌'} {r}")
+        print(f"  {'✅' if not d['issues'] else '❌'} {r}")
 
-    print("\n| 仓库 | 版本章节 | 脱敏 | 文件必要性 | 历史 |")
-    print("|---|---|---|---|---|")
+    m = lambda b: "✅" if b else "❌"
+    print("\n| 仓库 | 版本章节 | 必备文件 | 元数据 | 脱敏 | 文件必要性 | 历史 |")
+    print("|---|---|---|---|---|---|---|")
     for d in rows:
-        print(f"| {d['repo']} | {'✅' if d['ver'] else '❌ '+d['ver_msg']} | "
-              f"{d['leak']} | {d['file']} | {d['hist']} |")
+        print(f"| {d['repo']} | {m(d['a'][0])} | {m(d['b'])} | {m(d['c'])} | {m(d['d'])} | {m(d['e'])} | {m(d['f'])} |")
 
-    bad = [d for d in details if not d["ver"] or d["leak"] != "✅" or d["file"] != "✅" or d["hist"] != "正常"]
-    if bad:
-        print("\n### 待处理明细")
-        for d in bad:
-            print(f"\n- **{d['repo']}**")
-            if not d["ver"]:
-                print(f"  - 版本章节：{d['ver_msg']}")
-            for f in d["finds"][:10]:
-                print(f"  - 敏感：{f}")
-            for p in d["risk"][:10]:
-                print(f"  - 不该上传：{p}")
-            for n in d["big"][:5]:
-                print(f"  - 大文件：{n['path']} ({n['size']//1024}KB)")
-            if d["hist"] != "正常":
-                print("  - 历史：疑似仓库被重建，规范章节可能已被覆盖")
-    else:
-        print("\n全部合规 ✅")
+    bad = [d for d in rows if d["issues"]]
+    print()
+    if not bad:
+        print(f"全部合规 ✅（{len(rows)} 个仓库）")
+        return
+    print(f"### 待处理（{len(bad)} 个仓库）")
+    for d in bad:
+        print(f"\n- **{d['repo']}**")
+        for i in d["issues"]:
+            print(f"  - {i}")
+        for x in d["finds"][:10]:
+            print(f"  - 敏感：{x}")
+        for x in d["risk"][:10]:
+            print(f"  - 不该上传：{x}")
+        for n in d["big"][:5]:
+            print(f"  - 大文件：{n['path']} ({n['size']//1024}KB)")
 
 
 if __name__ == "__main__":
