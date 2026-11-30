@@ -3,7 +3,13 @@ name: Docs Spec Check
 on:
   push:
   pull_request:
+  # 定期巡检：每周一 01:00 UTC = 北京时间 09:00
+  schedule:
+    - cron: '0 1 * * 1'
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   docs-spec:
