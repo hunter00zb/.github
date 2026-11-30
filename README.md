@@ -11,6 +11,7 @@
 |---|---|
 | `docs/` | 规范正文（5 篇） |
 | `workflow-templates/` | GitHub Actions 检查模板，**新建仓库时可直接一键添加** |
+| `scripts/inspect.py` | 全仓库巡检脚本（只读），一条命令扫出所有不合规项 |
 | `profile/README.md` | 本账号 GitHub 首页展示 |
 
 **特殊机制**：GitHub 会把本仓库 `workflow-templates/` 下的工作流列为该账号所有仓库的推荐模板——新建或已有仓库进入 *Actions → New workflow* 即可看到「Docs Spec Check」。
@@ -50,7 +51,20 @@
 
 ---
 
-## 五、可选加固：分支保护
+## 五、巡检：一条命令查全部仓库
+
+```bash
+python3 scripts/inspect.py                  # 巡检名下所有仓库
+python3 scripts/inspect.py repo-a repo-b    # 只查指定仓库
+```
+
+依赖 `gh` CLI 已登录。脚本只读，不改任何仓库。输出汇总表 + 待处理明细（文件:行）。
+
+检查项：README 版本章节位置、敏感信息、不该上传的文件、**历史是否被重建**（后者是规范章节被覆盖的根因）。
+
+---
+
+## 六、可选加固：分支保护
 
 CI 变红不会阻止 push，只会留下记录。若需硬性拦截：
 
