@@ -88,7 +88,7 @@ CI 变红不会阻止 push，只会留下记录。若需硬性拦截：
 
 ## License
 
-本仓库文档采用 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/deed.zh)，工作流与脚本采用 MIT。
+本项目采用 MIT 许可证，详见 [LICENSE](LICENSE)。
 
 ---
 
